@@ -101,9 +101,11 @@
   <ItemGroup>
     <ClCompile Include="src\main.cpp" />
     <ClCompile Include="src\Meshlet.cpp" />
+    <ClCompile Include="src\VideoRecorder.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\Meshlet.h" />
+    <ClInclude Include="src\VideoRecorder.h" />
   </ItemGroup>
   <ItemGroup>
     <FxCompile Include="Shaders\AmplificationShader.hlsl">

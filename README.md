@@ -39,6 +39,14 @@ msbuild DX12_AmplificationShader.sln /p:Configuration=Release /p:Platform=x64
 
 実行ファイルは `bin\x64\<構成>\DX12_AmplificationShader.exe` に出力されます。
 
+### 録画モード
+
+次のように起動すると、決まった台本どおりに設定とカメラを切り替えながら 30fps 固定で 36 秒間描画し、H.264 の MP4 に保存して終了します（Windows 標準の Media Foundation を使用。外部ツール不要）。左下には今の設定と、MS が出力した三角形の割合が表示されます。`--stills` を付けると、途中の 6 場面をキャプションなしの BMP としても保存します。
+
+```powershell
+.\bin\x64\Release\DX12_AmplificationShader.exe --record demo.mp4 --stills .\stills
+```
+
 HLSL はビルド時に Visual Studio の **FxCompile（Shader Model 6.5, DXC）** でコンパイルされ、バイトコードは C++ ヘッダー（`obj\x64\<構成>\CompiledShaders\*.h`）として exe に埋め込まれます。実行時にシェーダーファイルは不要です。
 
 ## 操作方法
@@ -65,7 +73,9 @@ DX12_AmplificationShader/
 ├─ src/
 │  ├─ main.cpp       … D3D12 初期化, PSO 作成, 描画ループ, 入力
 │  ├─ Meshlet.h
-│  └─ Meshlet.cpp    … メッシュレット分割, カリング用データ (バウンディングスフィア / 法線コーン) 計算
+│  ├─ Meshlet.cpp    … メッシュレット分割, カリング用データ (バウンディングスフィア / 法線コーン) 計算
+│  ├─ VideoRecorder.h
+│  └─ VideoRecorder.cpp … 録画モード (Media Foundation で MP4 に書き出し)
 └─ Shaders/
    ├─ Common.hlsli             … 共有定義 (定数バッファ, バッファ, ペイロード, インスタンス変換)
    ├─ AmplificationShader.hlsl … AS: メッシュレットのカリングと DispatchMesh

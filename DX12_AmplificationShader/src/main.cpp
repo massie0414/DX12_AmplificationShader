@@ -11,6 +11,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
+#include <shellapi.h>
 
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -26,6 +27,7 @@
 #include <vector>
 
 #include "Meshlet.h"
+#include "VideoRecorder.h"
 
 // FxCompile (dxc) がビルド時に生成するシェーダーバイトコード (g_<ファイル名>)
 #include "CompiledShaders/AmplificationShader.h"
@@ -204,6 +206,8 @@ class App
 {
 public:
     bool Initialize(HWND hwnd);
+    // --record <out.mp4> [--stills <dir>]: 台本どおりに操作しながら固定 30fps で録画して終了する
+    bool StartRecording(const std::wstring& videoPath, const std::wstring& stillsDir);
     void Shutdown();
     void Tick();
     void OnResize(UINT width, UINT height);
@@ -226,6 +230,8 @@ private:
     void WaitForGpu();
     void ReadPipelineStatistics();
     void UpdateTitle(float dt);
+    void ApplyRecordingScript(float t);
+    void CaptureRecordedFrame();
 
     HWND m_hwnd   = nullptr;
     UINT m_width  = 1280;
@@ -295,6 +301,16 @@ private:
     std::chrono::steady_clock::time_point m_lastTime;
     float m_titleTimer  = 0.0f;
     int   m_titleFrames = 0;
+
+    // 録画モード
+    bool                   m_recording      = false;
+    VideoRecorder          m_recorder;
+    std::wstring           m_stillsDir;
+    UINT                   m_recordFrame    = 0;
+    std::wstring           m_caption;
+    ComPtr<ID3D12Resource> m_captureReadback;
+    UINT                   m_capturePitch   = 0;
+    std::vector<uint8_t>   m_captureBgra;
 };
 
 // ----------------------------------------------------------------------
@@ -663,6 +679,11 @@ void App::Tick()
     auto  now = std::chrono::steady_clock::now();
     float dt  = std::chrono::duration<float>(now - m_lastTime).count();
     m_lastTime = now;
+    if (m_recording)
+    {
+        dt = 1.0f / 30.0f;
+        ApplyRecordingScript(m_recordFrame * dt);
+    }
 
     if (m_resizePending)
     {
@@ -688,10 +709,15 @@ void App::Update(float dt)
     if (!m_paused)
     {
         m_time += dt;
-        if (!m_dragging)
+        if (!m_dragging && !m_recording)
         {
             m_yaw += dt * 0.1f;
         }
+    }
+
+    if (m_recording)
+    {
+        return; // 録画中は台本 (ApplyRecordingScript) がカメラを動かす
     }
 
     // 矢印キーでカメラを回転, W/S でズーム
@@ -824,15 +850,212 @@ void App::Render()
         m_queryValid[m_frameIndex] = true;
     }
 
-    D3D12_RESOURCE_BARRIER toPresent = TransitionBarrier(backBuffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+    D3D12_RESOURCE_STATES backBufferState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    if (m_recording)
+    {
+        // 録画: バックバッファを読み戻し用バッファへコピー
+        D3D12_RESOURCE_BARRIER toCopy = TransitionBarrier(backBuffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        m_cmdList->ResourceBarrier(1, &toCopy);
+        backBufferState = D3D12_RESOURCE_STATE_COPY_SOURCE;
+
+        D3D12_TEXTURE_COPY_LOCATION src{};
+        src.pResource        = backBuffer;
+        src.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        src.SubresourceIndex = 0;
+        D3D12_TEXTURE_COPY_LOCATION dst{};
+        dst.pResource                          = m_captureReadback.Get();
+        dst.Type                               = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint.Footprint.Format   = kBackFormat;
+        dst.PlacedFootprint.Footprint.Width    = m_width;
+        dst.PlacedFootprint.Footprint.Height   = m_height;
+        dst.PlacedFootprint.Footprint.Depth    = 1;
+        dst.PlacedFootprint.Footprint.RowPitch = m_capturePitch;
+        m_cmdList->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    }
+
+    D3D12_RESOURCE_BARRIER toPresent = TransitionBarrier(backBuffer, backBufferState, D3D12_RESOURCE_STATE_PRESENT);
     m_cmdList->ResourceBarrier(1, &toPresent);
     ThrowIfFailed(m_cmdList->Close(), "Close");
 
     ID3D12CommandList* lists[] = { m_cmdList.Get() };
     m_queue->ExecuteCommandLists(1, lists);
-    ThrowIfFailed(m_swapChain->Present(1, 0), "Present");
+
+    if (m_recording)
+    {
+        WaitForGpu();
+        CaptureRecordedFrame();
+    }
+
+    ThrowIfFailed(m_swapChain->Present(m_recording ? 0 : 1, 0), "Present");
 
     MoveToNextFrame();
+}
+
+// ----------------------------------------------------------------------
+// 録画モード (記事用の動画と静止画を作る)
+// ----------------------------------------------------------------------
+namespace
+{
+    constexpr float kRecordSeconds = 36.0f;
+
+    float SmoothStep(float edge0, float edge1, float x)
+    {
+        float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    }
+
+    struct StillShot
+    {
+        float          time;
+        const wchar_t* name;
+    };
+    const StillShot kStills[] = {
+        { 4.0f,  L"as_ms" },
+        { 9.0f,  L"cone_off" },
+        { 14.0f, L"frustum_off" },
+        { 19.0f, L"ms_only" },
+        { 28.0f, L"locked" },
+        { 34.5f, L"shading_off" },
+    };
+}
+
+bool App::StartRecording(const std::wstring& videoPath, const std::wstring& stillsDir)
+{
+    m_stillsDir = stillsDir;
+
+    // 読み戻し用バッファ (行ピッチは 256 バイト境界)
+    m_capturePitch = (m_width * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+    D3D12_HEAP_PROPERTIES readback = HeapProps(D3D12_HEAP_TYPE_READBACK);
+    D3D12_RESOURCE_DESC   desc     = BufferDesc(static_cast<UINT64>(m_capturePitch) * m_height);
+    ThrowIfFailed(m_device->CreateCommittedResource(&readback, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                    nullptr, IID_PPV_ARGS(&m_captureReadback)),
+                  "CreateCommittedResource(Capture)");
+    m_captureBgra.resize(static_cast<size_t>(m_width) * m_height * 4);
+
+    if (!m_recorder.Open(videoPath, m_width, m_height, 30))
+    {
+        return false;
+    }
+    m_recording = true;
+    m_time      = 0.0f;
+    return true;
+}
+
+void App::ApplyRecordingScript(float t)
+{
+    // 既定の状態
+    m_useAS        = true;
+    m_frustumCull  = true;
+    m_coneCull     = true;
+    m_meshletColor = true;
+    m_lockCulling  = false;
+    m_gridSize     = 10;
+
+    // カメラ: ゆっくり周回する。21 秒からは格子の中まで近づいてカリング用カメラを固定し、
+    // 24 秒から描画カメラだけを大きく引いて、視野の外が切り取られている様子を外から見る。
+    const float in  = SmoothStep(21.0f, 23.0f, t) * (1.0f - SmoothStep(30.0f, 32.5f, t));
+    const float out = SmoothStep(24.0f, 27.5f, t) * (1.0f - SmoothStep(30.0f, 32.5f, t));
+    m_yaw      = 0.6f + 0.06f * t + 1.1f * out;
+    m_pitch    = 0.35f - 0.15f * in + 0.75f * out;
+    m_distance = 24.0f - 14.0f * in + 32.0f * out;
+
+    if (t < 6.0f)
+    {
+        m_caption = L"AS + MS（視錐台カリング + 背面カリング）";
+    }
+    else if (t < 11.0f)
+    {
+        m_coneCull = false;
+        m_caption  = L"背面（法線コーン）カリング OFF";
+    }
+    else if (t < 16.0f)
+    {
+        m_frustumCull = false;
+        m_caption     = L"視錐台カリング OFF";
+    }
+    else if (t < 21.0f)
+    {
+        m_useAS   = false;
+        m_caption = L"AS を省略（MS のみ・カリングなし）";
+    }
+    else if (t < 30.0f)
+    {
+        // 23.5 秒の時点のカメラでカリングを固定し、描画カメラだけを引いて外から見る
+        if (t >= 23.5f)
+        {
+            m_lockCulling = true;
+        }
+        m_caption = L"カリング用カメラを固定して外から見る";
+    }
+    else
+    {
+        m_meshletColor = false;
+        m_caption      = L"メッシュレットの濃淡表示 OFF";
+    }
+}
+
+void App::CaptureRecordedFrame()
+{
+    // RGBA (行ピッチ付き) → BGRA (詰めて並べる)
+    void*       mapped = nullptr;
+    D3D12_RANGE range{ 0, static_cast<SIZE_T>(m_capturePitch) * m_height };
+    ThrowIfFailed(m_captureReadback->Map(0, &range, &mapped), "Map(Capture)");
+    for (UINT y = 0; y < m_height; ++y)
+    {
+        const uint8_t* src = static_cast<const uint8_t*>(mapped) + static_cast<size_t>(y) * m_capturePitch;
+        uint8_t*       dst = m_captureBgra.data() + static_cast<size_t>(y) * m_width * 4;
+        for (UINT x = 0; x < m_width; ++x)
+        {
+            dst[x * 4 + 0] = src[x * 4 + 2];
+            dst[x * 4 + 1] = src[x * 4 + 1];
+            dst[x * 4 + 2] = src[x * 4 + 0];
+            dst[x * 4 + 3] = 255;
+        }
+    }
+    D3D12_RANGE noWrite{ 0, 0 };
+    m_captureReadback->Unmap(0, &noWrite);
+
+    const float t = m_recordFrame / 30.0f;
+
+    // 静止画はキャプションなしで保存
+    if (!m_stillsDir.empty())
+    {
+        for (const StillShot& s : kStills)
+        {
+            if (m_recordFrame == static_cast<UINT>(s.time * 30.0f + 0.5f))
+            {
+                SaveBmp(m_stillsDir + L"\\" + s.name + L".bmp", m_captureBgra.data(), m_width, m_height);
+            }
+        }
+    }
+
+    // 2 行目: 統計 (このフレームの 2 フレーム前の値)
+    const UINT64 totalTris = static_cast<UINT64>(m_triangleCount) * m_gridSize * m_gridSize * m_gridSize;
+    wchar_t      line2[160];
+    if (m_statsSupported && m_recordFrame >= kFrameCount)
+    {
+        const double ratio = 100.0 * static_cast<double>(m_lastStats.MSPrimitives) / static_cast<double>(totalTris);
+        swprintf_s(line2, L"MS が出力した三角形：%.1f%%（%llu / %llu）", ratio,
+                   static_cast<unsigned long long>(m_lastStats.MSPrimitives), static_cast<unsigned long long>(totalTris));
+    }
+    else
+    {
+        swprintf_s(line2, L"総三角形 %llu", static_cast<unsigned long long>(totalTris));
+    }
+    DrawCaption(m_captureBgra.data(), m_width, m_height, m_caption.c_str(), line2);
+    if (!m_stillsDir.empty() && m_recordFrame == 30)
+    {
+        SaveBmp(m_stillsDir + L"\\poster.bmp", m_captureBgra.data(), m_width, m_height);
+    }
+    m_recorder.WriteFrame(m_captureBgra.data());
+
+    ++m_recordFrame;
+    if (t + 1.0f / 30.0f >= kRecordSeconds)
+    {
+        m_recorder.Close();
+        m_recording = false;
+        PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
+    }
 }
 
 void App::ReadPipelineStatistics()
@@ -1043,6 +1266,21 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPWSTR, _
         }
         g_app = &app;
         ShowWindow(hwnd, nCmdShow);
+
+        // 起動オプション: --record <out.mp4> [--stills <dir>]
+        int     argc = 0;
+        LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        std::wstring recordPath, stillsDir;
+        for (int i = 1; i + 1 < argc; ++i)
+        {
+            if (wcscmp(argv[i], L"--record") == 0) recordPath = argv[i + 1];
+            if (wcscmp(argv[i], L"--stills") == 0) stillsDir = argv[i + 1];
+        }
+        LocalFree(argv);
+        if (!recordPath.empty() && !app.StartRecording(recordPath, stillsDir))
+        {
+            throw std::runtime_error("Failed to start video recording (Media Foundation)");
+        }
 
         MSG msg{};
         while (msg.message != WM_QUIT)
