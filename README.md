@@ -49,7 +49,7 @@ HLSL はビルド時に Visual Studio の **FxCompile（Shader Model 6.5, DXC）
 | `F` | 視錐台カリングの ON / OFF |
 | `B` | 法線コーン（背面）カリングの ON / OFF |
 | `L` | カリング用カメラをロック（ロック後にカメラを動かすと、視野外が描かれていないことを確認できる） |
-| `C` | メッシュレットごとの色分け ON / OFF |
+| `C` | メッシュレットの濃淡表示 ON / OFF（各メッシュレットの明るさを少しずつ変えて境界を見えるようにする） |
 | `+` / `-` | インスタンス格子のサイズ変更（N×N×N, N = 1〜16） |
 | `Space` | アニメーション一時停止 |
 | 左ドラッグ / 矢印キー | カメラ回転 |
@@ -71,7 +71,7 @@ DX12_AmplificationShader/
    ├─ AmplificationShader.hlsl … AS: メッシュレットのカリングと DispatchMesh
    ├─ MeshShader.hlsl          … MS: AS のペイロードからメッシュレットを受け取り頂点/三角形を出力
    ├─ MeshShaderNoAS.hlsl      … MS: AS を省略した場合の版 (SV_GroupID からメッシュレットを決定)
-   └─ PixelShader.hlsl         … PS: ライティング
+   └─ PixelShader.hlsl         … PS: ライティング (リニア空間, スペキュラー, リム, 距離フォグ)
 ```
 
 ## 仕組み

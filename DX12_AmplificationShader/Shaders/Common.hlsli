@@ -61,8 +61,9 @@ struct Payload
 struct VertexOut
 {
     float4 PositionHS : SV_Position;
+    float3 PositionWS : POSITION;
     float3 NormalWS   : NORMAL;
-    float3 Color      : COLOR0;
+    float3 Color      : COLOR0; // リニア空間のアルベド
 };
 
 struct InstanceTransform
@@ -104,12 +105,37 @@ uint3 UnpackPrimitive(uint packed)
     return uint3(packed & 0x3FF, (packed >> 10) & 0x3FF, (packed >> 20) & 0x3FF);
 }
 
-float3 HashColor(uint x)
+uint Hash(uint x)
 {
     x ^= x >> 16; x *= 0x7feb352dU;
     x ^= x >> 15; x *= 0x846ca68bU;
     x ^= x >> 16;
-    return float3(x & 0xFF, (x >> 8) & 0xFF, (x >> 16) & 0xFF) / 255.0 * 0.75 + 0.25;
+    return x;
+}
+
+float3 SrgbToLinear(float3 c) { return pow(c, 2.2); }
+
+// トーンをそろえた落ち着いたパレット (sRGB)。インスタンスごとにどれか 1 色を使う。
+static const float3 kPalette[6] =
+{
+    float3(0.91, 0.55, 0.45), // コーラル
+    float3(0.93, 0.77, 0.50), // サンド
+    float3(0.55, 0.74, 0.62), // セージ
+    float3(0.40, 0.67, 0.72), // ティール
+    float3(0.52, 0.60, 0.82), // スレートブルー
+    float3(0.72, 0.60, 0.80), // ラベンダー
+};
+
+float3 GetAlbedo(uint meshletIndex, uint instance)
+{
+    float3 baseColor = SrgbToLinear(kPalette[Hash(instance) % 6]);
+    if (Flags & FLAG_MESHLET_COLOR)
+    {
+        // メッシュレット境界が分かる程度に、明るさだけを少し変える (色相は変えない)
+        float v = (Hash(meshletIndex * 7919 + instance) & 0xFF) / 255.0;
+        baseColor *= lerp(0.62, 1.12, v);
+    }
+    return baseColor;
 }
 
 VertexOut GetVertexAttributes(uint meshletIndex, InstanceTransform xf, uint instance, uint vertexIndex)
@@ -119,8 +145,9 @@ VertexOut GetVertexAttributes(uint meshletIndex, InstanceTransform xf, uint inst
 
     VertexOut o;
     o.PositionHS = mul(float4(positionWS, 1.0), ViewProj);
+    o.PositionWS = positionWS;
     o.NormalWS   = mul(xf.Rotation, v.Normal);
-    o.Color      = (Flags & FLAG_MESHLET_COLOR) ? HashColor(meshletIndex + instance * 7919) : float3(0.80, 0.82, 0.88);
+    o.Color      = GetAlbedo(meshletIndex, instance);
     return o;
 }
 

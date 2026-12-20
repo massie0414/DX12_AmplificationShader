@@ -778,7 +778,7 @@ void App::Render()
     rtv.ptr += static_cast<SIZE_T>(m_frameIndex) * m_rtvStride;
     D3D12_CPU_DESCRIPTOR_HANDLE dsv = m_dsvHeap->GetCPUDescriptorHandleForHeapStart();
 
-    const float clearColor[] = { 0.06f, 0.07f, 0.10f, 1.0f };
+    const float clearColor[] = { 0.035f, 0.045f, 0.070f, 1.0f }; // PixelShader.hlsl の kBackgroundSrgb と同じ
     m_cmdList->ClearRenderTargetView(rtv, clearColor, 0, nullptr);
     m_cmdList->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
     m_cmdList->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
