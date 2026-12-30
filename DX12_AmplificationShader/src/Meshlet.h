@@ -47,8 +47,6 @@ MeshletMesh BuildMeshlets(const std::vector<Vertex>& vertices,
                           uint32_t maxVertices   = kMeshletMaxVertices,
                           uint32_t maxPrimitives = kMeshletMaxPrimitives);
 
-// デモ用のトーラスを生成してメッシュレット化する。
+// デモ用の球 (キューブスフィア) を生成してメッシュレット化する。
 // 三角形を tile x tile の四角形パッチ順に並べるので、まとまりの良いメッシュレットになる。
-MeshletMesh CreateTorusMeshlets(float majorRadius, float minorRadius,
-                                uint32_t majorSegments, uint32_t minorSegments,
-                                uint32_t tile);
+MeshletMesh CreateSphereMeshlets(float radius, uint32_t faceSegments, uint32_t tile);

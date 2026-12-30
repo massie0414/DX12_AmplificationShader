@@ -592,8 +592,8 @@ void App::CreateConstantBuffersAndQueries()
 
 void App::UploadMeshletData()
 {
-    // 56 x 28 分割のトーラスを 7x7 の四角形パッチ (64 頂点 / 98 三角形) ごとにメッシュレット化 → 32 メッシュレット
-    MeshletMesh mesh = CreateTorusMeshlets(1.0f, 0.38f, 56, 28, 7);
+    // 6 面 x (14 x 14) 分割の球を 7x7 の四角形パッチ (64 頂点 / 98 三角形) ごとにメッシュレット化 → 24 メッシュレット
+    MeshletMesh mesh = CreateSphereMeshlets(1.0f, 14, 7);
     m_meshletCount  = static_cast<UINT>(mesh.meshlets.size());
     m_triangleCount = mesh.triangleCount;
 

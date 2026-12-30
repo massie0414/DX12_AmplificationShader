@@ -33,7 +33,7 @@ float4 main(VertexOut input) : SV_Target
     color = color / (1.0 + color);
     color = pow(color, 1.0 / 2.2);
 
-    // 距離フォグ: 奥のトーラスを背景になじませて奥行きを出す
+    // 距離フォグ: 奥の球を背景になじませて奥行きを出す
     float dist = length(CameraPos - input.PositionWS);
     float fog  = saturate((dist - 25.0) / 110.0);
     color = lerp(color, kBackgroundSrgb, fog * fog);

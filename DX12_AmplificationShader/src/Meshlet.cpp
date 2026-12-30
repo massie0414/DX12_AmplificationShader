@@ -1,8 +1,10 @@
 #include "Meshlet.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 
 using namespace DirectX;
 
@@ -139,31 +141,31 @@ MeshletMesh BuildMeshlets(const std::vector<Vertex>& vertices,
     return mesh;
 }
 
-MeshletMesh CreateTorusMeshlets(float majorRadius, float minorRadius,
-                                uint32_t majorSegments, uint32_t minorSegments,
-                                uint32_t tile)
+MeshletMesh CreateSphereMeshlets(float radius, uint32_t faceSegments, uint32_t tile)
 {
-    const float kTwoPi = XM_2PI;
-
+    // 立方体の各面を faceSegments x faceSegments の格子に分け、球面へ投影する (キューブスフィア)。
+    // 緯度経度分割と違い、極に細長い三角形や縮退三角形ができない。
     std::vector<Vertex> vertices;
-    vertices.reserve(static_cast<size_t>(majorSegments) * minorSegments);
-    for (uint32_t i = 0; i < majorSegments; ++i)
-    {
-        float u = kTwoPi * static_cast<float>(i) / static_cast<float>(majorSegments);
-        for (uint32_t j = 0; j < minorSegments; ++j)
-        {
-            float v = kTwoPi * static_cast<float>(j) / static_cast<float>(minorSegments);
-            XMFLOAT3 n(std::cos(v) * std::cos(u), std::sin(v), std::cos(v) * std::sin(u));
-            XMFLOAT3 p(majorRadius * std::cos(u) + minorRadius * n.x,
-                       minorRadius * n.y,
-                       majorRadius * std::sin(u) + minorRadius * n.z);
-            vertices.push_back({ p, n });
-        }
-    }
+    std::map<std::array<uint32_t, 3>, uint32_t> vertexMap; // 立方体表面の格子点 -> 頂点番号
 
-    auto idx = [&](uint32_t i, uint32_t j)
+    // 隣り合う面の境界の頂点は共有し、面の継ぎ目に隙間ができないようにする。
+    auto getVertex = [&](const std::array<uint32_t, 3>& grid)
     {
-        return (i % majorSegments) * minorSegments + (j % minorSegments);
+        auto [it, inserted] = vertexMap.try_emplace(grid, static_cast<uint32_t>(vertices.size()));
+        if (inserted)
+        {
+            // tan で等角度に割り振り、三角形の大きさをそろえる
+            auto coord = [&](uint32_t g)
+            {
+                return std::tan(XM_PIDIV4 * (2.0f * static_cast<float>(g) / static_cast<float>(faceSegments) - 1.0f));
+            };
+            XMVECTOR n = XMVector3Normalize(XMVectorSet(coord(grid[0]), coord(grid[1]), coord(grid[2]), 0.0f));
+            Vertex v;
+            XMStoreFloat3(&v.normal, n);
+            XMStoreFloat3(&v.position, XMVectorScale(n, radius));
+            vertices.push_back(v);
+        }
+        return it->second;
     };
 
     // 左手座標系 + 時計回りが表 (D3D 既定) になるよう、
@@ -186,17 +188,31 @@ MeshletMesh CreateTorusMeshlets(float majorRadius, float minorRadius,
 
     // tile x tile の四角形パッチごとに三角形を並べる。
     // tile = 7 なら 8x8 = 64 頂点 / 98 三角形で、ちょうど 1 メッシュレットに収まる。
-    for (uint32_t ti = 0; ti < majorSegments; ti += tile)
+    for (uint32_t face = 0; face < 6; ++face)
     {
-        for (uint32_t tj = 0; tj < minorSegments; tj += tile)
+        const uint32_t axis = face / 2;                            // 面に垂直な軸 (0: X, 1: Y, 2: Z)
+        const uint32_t side = (face % 2 == 0) ? 0 : faceSegments; // 負側 / 正側の面
+        auto idx = [&](uint32_t i, uint32_t j)
         {
-            for (uint32_t i = ti; i < std::min(ti + tile, majorSegments); ++i)
+            std::array<uint32_t, 3> grid{};
+            grid[axis]           = side;
+            grid[(axis + 1) % 3] = i;
+            grid[(axis + 2) % 3] = j;
+            return getVertex(grid);
+        };
+
+        for (uint32_t ti = 0; ti < faceSegments; ti += tile)
+        {
+            for (uint32_t tj = 0; tj < faceSegments; tj += tile)
             {
-                for (uint32_t j = tj; j < std::min(tj + tile, minorSegments); ++j)
+                for (uint32_t i = ti; i < std::min(ti + tile, faceSegments); ++i)
                 {
-                    uint32_t a = idx(i, j), b = idx(i + 1, j), c = idx(i + 1, j + 1), d = idx(i, j + 1);
-                    addTri(a, b, c);
-                    addTri(a, c, d);
+                    for (uint32_t j = tj; j < std::min(tj + tile, faceSegments); ++j)
+                    {
+                        uint32_t a = idx(i, j), b = idx(i + 1, j), c = idx(i + 1, j + 1), d = idx(i, j + 1);
+                        addTri(a, b, c);
+                        addTri(a, c, d);
+                    }
                 }
             }
         }
